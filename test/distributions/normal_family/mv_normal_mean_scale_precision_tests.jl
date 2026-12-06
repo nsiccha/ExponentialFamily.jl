@@ -122,6 +122,31 @@ end
     @test rand(StableRNG(42), dist, 1000) ≈ rand(StableRNG(42), rdist, 1000)
 end
 
+@testitem "MvNormalMeanScalePrecision: logpdf without a precision matrix" begin
+    include("./normal_family_setuptests.jl")
+
+    # The scaled identity's log-determinant and Mahalanobis distance agree with
+    # the diagonal-precision form, and the log density allocates nothing.
+    for n in (1, 3, 100), γ in (0.01, 2.0, 50.0)
+        rng = StableRNG(n)
+        μ, x = randn(rng, n), randn(rng, n)
+        dist = MvNormalMeanScalePrecision(μ, γ)
+        rdist = MvNormalMeanPrecision(μ, γ * ones(n))
+        @test logdetcov(dist) ≈ logdetcov(rdist)
+        @test sqmahal(dist, x) ≈ sqmahal(rdist, x)
+        r = similar(x)
+        @test sqmahal!(r, dist, x) ≈ sqmahal(rdist, x)
+        @test r ≈ μ - x
+        @test logpdf(dist, x) ≈ logpdf(rdist, x)
+        @test entropy(dist) ≈ entropy(rdist)
+        @test_no_allocations logdetcov(dist)
+        @test_no_allocations sqmahal(dist, x)
+        @test_no_allocations logpdf(dist, x)
+    end
+    @test sqmahal(MvNormalMeanScalePrecision([1.0f0, 2.0f0], 2.0f0), [0.0f0, 0.0f0]) isa Float32
+    @test_throws DimensionMismatch sqmahal(MvNormalMeanScalePrecision(zeros(2), 1.0), zeros(3))
+end
+
 @testitem "MvNormalMeanScalePrecision: Base methods" begin
     include("./normal_family_setuptests.jl")
 

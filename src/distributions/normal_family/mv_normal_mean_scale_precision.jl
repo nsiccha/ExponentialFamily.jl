@@ -132,21 +132,30 @@ BayesBase.var(dist::MvNormalMeanScalePrecision)       = diag(cov(dist))
 BayesBase.cov(dist::MvNormalMeanScalePrecision)       = cholinv(invcov(dist))
 BayesBase.invcov(dist::MvNormalMeanScalePrecision)    = scale(dist) * I(length(mean(dist)))
 BayesBase.std(dist::MvNormalMeanScalePrecision)       = sqrt(inv(scale(dist))) * I(length(mean(dist)))
-BayesBase.logdetcov(dist::MvNormalMeanScalePrecision) = -chollogdet(invcov(dist))
+# The precision is `γ * I`: the log-determinant of the covariance is
+# `-n * log(γ)`, one logarithm instead of one per dimension, with no matrix.
+BayesBase.logdetcov(dist::MvNormalMeanScalePrecision) = -length(dist) * log(scale(dist))
 BayesBase.scale(dist::MvNormalMeanScalePrecision)     = dist.γ
 BayesBase.params(dist::MvNormalMeanScalePrecision)    = (mean(dist), scale(dist))
 
+# `γ * sum(abs2, μ - x)`, accumulated without a residual vector or a precision matrix.
 function Distributions.sqmahal(dist::MvNormalMeanScalePrecision, x::AbstractVector)
-    T = promote_type(eltype(x), paramfloattype(dist))
-    return sqmahal!(similar(x, T), dist, x)
+    μ = mean(dist)
+    s = zero(promote_type(eltype(x), paramfloattype(dist)))
+    @inbounds @simd for i in eachindex(μ, x)
+        s += abs2(μ[i] - x[i])
+    end
+    return scale(dist) * s
 end
 
 function Distributions.sqmahal!(r, dist::MvNormalMeanScalePrecision, x::AbstractVector)
-    μ, Λ = mean_invcov(dist)
-    @inbounds @simd for i in 1:length(r)
+    μ = mean(dist)
+    s = zero(promote_type(eltype(r), paramfloattype(dist)))
+    @inbounds @simd for i in eachindex(r, μ, x)
         r[i] = μ[i] - x[i]
+        s += abs2(r[i])
     end
-    return dot3arg(r, Λ, r) # x' * A * x
+    return scale(dist) * s
 end
 
 Base.eltype(::MvNormalMeanScalePrecision{T}) where {T} = T
