@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "prepared_at": "2026-12-12T21:39:34Z",
+  "line": {
+    "repo": "nsiccha/ExponentialFamily.jl",
+    "ref": "dogfood",
+    "sha": "fc4dc6124d2fdaf88c807b58eb0353336c9c8a1c"
+  },
+  "upstream": {
+    "repo": "ReactiveBayes/ExponentialFamily.jl",
+    "ref": "main",
+    "sha": "876384bd53483d0ab44ae9e2f331e0276b1cac56"
+  },
+  "problems": [
+    {
+      "id": "scalar-precision",
+      "title": "Evaluate an isotropic normal density without a precision matrix",
+      "summary": "Evaluating the log density of MvNormalMeanScalePrecision builds a diagonal precision matrix and a residual vector on every call even though the precision is a scalar. The direct computation uses a scaled sum of squared deviations.",
+      "role": "fix",
+      "upstream_refs": [],
+      "draft": {
+        "title": "`logpdf` of `MvNormalMeanScalePrecision` allocates a precision matrix and a residual vector on every call",
+        "body": "### Feature/Enhancement Description\n\n`MvNormalMeanScalePrecision` stores the precision as a single scalar `γ`, but evaluating its log density goes through the generic matrix path. In 2.9.3 (`src/distributions/normal_family/mv_normal_mean_scale_precision.jl`):\n\n```julia\nBayesBase.invcov(dist::MvNormalMeanScalePrecision)    = scale(dist) * I(length(mean(dist)))\nBayesBase.logdetcov(dist::MvNormalMeanScalePrecision) = -chollogdet(invcov(dist))\n\nfunction Distributions.sqmahal(dist::MvNormalMeanScalePrecision, x::AbstractVector)\n    T = promote_type(eltype(x), paramfloattype(dist))\n    return sqmahal!(similar(x, T), dist, x)\nend\n\nfunction Distributions.sqmahal!(r, dist::MvNormalMeanScalePrecision, x::AbstractVector)\n    μ, Λ = mean_invcov(dist)\n    ...\n    return dot3arg(r, Λ, r) # x' * A * x\nend\n```\n\nSo each `logpdf(dist, x)` builds the `Diagonal` matrix `γ * I(n)` twice (once for the log-determinant, once for the quadratic form), takes `n` logarithms, and allocates a residual vector of length `n`.\n\n### Motivation / Use Case\n\nThis distribution exists for the case where the dimension is large and the precision is isotropic. The log density is then `-(n * log(2π) - n * log(γ) + γ * sum(abs2, μ - x)) / 2`, which needs one logarithm and no temporary arrays. Code that evaluates the density in a loop pays for several length-`n` allocations per call that carry no information.\n\n### Proposed Solution\n\n```julia\nBayesBase.logdetcov(dist::MvNormalMeanScalePrecision) = -length(dist) * log(scale(dist))\n\nfunction Distributions.sqmahal(dist::MvNormalMeanScalePrecision, x::AbstractVector)\n    μ = mean(dist)\n    s = zero(promote_type(eltype(x), paramfloattype(dist)))\n    @inbounds @simd for i in eachindex(μ, x)\n        s += abs2(μ[i] - x[i])\n    end\n    return scale(dist) * s\nend\n```\n\nand the same accumulation in `sqmahal!`, which still fills the residual it is given. `invcov`, `cov` and the other accessors stay as they are.\n\nThis is implemented, with tests, in [this commit](https://github.com/nsiccha/ExponentialFamily.jl/commit/fc4dc6124d2fdaf88c807b58eb0353336c9c8a1c). The tests compare `logpdf`, `logdetcov`, `sqmahal`, `sqmahal!` and `entropy` against `MvNormalMeanPrecision` with the equivalent precision vector for several dimensions and scales, and check that `logdetcov`, `sqmahal` and `logpdf` do not allocate; 83 checks pass on Julia 1.10.12. There are no benchmark numbers yet, and the full package test suite was not run with the change.\n\n### Alternatives Considered\n\nSpecialising `chollogdet` and `dot3arg` for `Diagonal` would remove the logarithms but not the allocations, because the matrix is still built from the scalar on every call.\n",
+        "prepared_at": "2026-12-12T21:13:22Z"
+      },
+      "fix": {
+        "originals": [
+          "fc4dc6124d2fdaf88c807b58eb0353336c9c8a1c"
+        ],
+        "commits": []
+      },
+      "depends_on": [],
+      "requires": [],
+      "validation": [
+        {
+          "base": "fc4dc6124d2fdaf88c807b58eb0353336c9c8a1c",
+          "tests": [
+            "MvNormalMeanScalePrecision regression"
+          ],
+          "result": "passed",
+          "detail": "83 scalar-precision checks passed with runtime allocation checks in place of static allocation analysis. Tested with a patched Julia 1.10.12 build.",
+          "julia": "1.10.12"
+        }
+      ]
+    }
+  ]
+}
